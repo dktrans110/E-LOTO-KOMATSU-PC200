@@ -1,0 +1,1739 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E-LOTO SYSTEM — KOMATSU PC200</title>
+
+  <!-- Google Font: Inter & JetBrains Mono (untuk LCD & UID) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- MQTT.js (WebSocket Client untuk koneksi langsung ke Broker EMQX / ESP32-S3) -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    .font-mono-tech {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    /* Tampilan LCD 16x2 Industrial Backlight */
+    .lcd-bezel {
+      background: linear-gradient(145deg, #1e293b, #0f172a);
+      box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.7), 0 8px 20px rgba(15, 23, 42, 0.18);
+    }
+    .lcd-screen {
+      background: linear-gradient(180deg, #88c425 0%, #7cb81e 100%);
+      color: #102a08;
+      text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+      box-shadow: inset 0 4px 12px rgba(0, 0, 0, 0.45);
+      letter-spacing: 0.12em;
+    }
+    .lcd-screen-alarm {
+      background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%);
+      color: #fef2f2;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+      box-shadow: inset 0 4px 12px rgba(0, 0, 0, 0.45);
+      letter-spacing: 0.12em;
+    }
+    /* Strip Hazard Komatsu */
+    .hazard-stripe {
+      background: repeating-linear-gradient(
+        -45deg,
+        #f5b800,
+        #f5b800 12px,
+        #0f172a 12px,
+        #0f172a 24px
+      );
+    }
+    @keyframes pulseRingRed {
+      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55); }
+      70% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+    @keyframes pulseRingGreen {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); }
+      70% { box-shadow: 0 0 0 10px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+    .pulse-red { animation: pulseRingRed 1.8s infinite; }
+    .pulse-green { animation: pulseRingGreen 2.2s infinite; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Strip Keselamatan K3 Atas -->
+  <div class="h-1.5 w-full hazard-stripe"></div>
+
+  <!-- NAVBAR UTAMA -->
+  <header class="bg-[#0F172A] text-white sticky top-0 z-30 border-b border-slate-800 shadow-lg">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- Identitas Unit -->
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-[#F5B800] text-[#0F172A] flex items-center justify-center shadow-md shrink-0">
+          <i data-lucide="shield-alert" class="w-6 h-6 stroke-[2.5]"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-base sm:text-lg font-extrabold tracking-tight leading-none">
+              E-LOTO <span class="text-[#F5B800]">KOMATSU PC200</span>
+            </h1>
+            <span class="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-mono-tech text-[#F5B800]">
+              CN: <span id="navUnitBadge">6767</span>
+            </span>
+          </div>
+          <p class="text-[11px] text-slate-400 mt-1 flex items-center gap-2">
+            <span>Electronic Lockout Tagout Monitoring</span>
+            <span class="hidden sm:inline">•</span>
+            <span id="liveClock" class="hidden sm:inline font-mono-tech text-slate-300">--:--:-- WIB</span>
+          </p>
+        </div>
+      </div>
+
+      <!-- Kontrol Mode & Status Koneksi -->
+      <div class="flex items-center flex-wrap gap-2 sm:gap-3">
+        <!-- Status Pill MQTT & ESP32 -->
+        <div class="flex items-center gap-1.5 bg-slate-900/90 border border-slate-700/80 px-2.5 py-1.5 rounded-xl text-xs">
+          <span id="mqttDot" class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+          <span id="mqttLabel" class="font-semibold text-slate-200">Menghubungkan...</span>
+          <span class="text-slate-600 mx-1">|</span>
+          <span id="hwDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+          <span id="hwLabel" class="font-medium text-slate-300">ESP32 Offline</span>
+        </div>
+
+        <!-- Switcher Mode LIVE / SIMULASI -->
+        <div class="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700">
+          <button id="btnModeLive" onclick="setAppMode('LIVE')" class="px-2.5 py-1 text-xs font-semibold rounded-lg transition-all bg-[#F5B800] text-[#0F172A]">
+            Live MQTT
+          </button>
+          <button id="btnModeSim" onclick="setAppMode('SIM')" class="px-2.5 py-1 text-xs font-semibold rounded-lg transition-all text-slate-300 hover:text-white">
+            Simulasi
+          </button>
+        </div>
+
+        <!-- Tombol Sinkronisasi & Pengaturan -->
+        <button onclick="requestSync()" title="Sinkronkan Data ESP32" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+        </button>
+        <button onclick="openSettingsModal()" title="Pengaturan MQTT" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+          <i data-lucide="settings" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- BAR SIMULATOR INTERAKTIF (Muncul saat Mode Simulasi Aktif) -->
+    <div id="simulatorBar" class="hidden bg-amber-50 border-t border-amber-200 text-slate-900">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F5B800] text-[#0F172A] text-xs font-extrabold uppercase tracking-wider shrink-0">
+            <i data-lucide="flask-conical" class="w-3.5 h-3.5"></i> Mode Simulasi
+          </span>
+          <span id="simBarHint" class="text-xs text-slate-700 font-medium">
+            Klik kartu di kanan untuk uji Tap-In/Out, Bypass Supervisor, atau Uji Starter:
+          </span>
+        </div>
+
+        <div class="flex items-center flex-wrap gap-1.5">
+          <div id="simQuickCards" class="flex items-center flex-wrap gap-1.5"></div>
+          <button onclick="simTapIllegal()" class="px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 text-xs font-bold flex items-center gap-1 transition">
+            <i data-lucide="ban" class="w-3.5 h-3.5"></i> Kartu Ilegal
+          </button>
+          <button onclick="simToggleStarter()" id="btnSimStarter" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#F5B800] text-xs font-bold flex items-center gap-1 transition">
+            <i data-lucide="key-round" class="w-3.5 h-3.5"></i> Uji Starter
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- KONTEN UTAMA -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- BARIS 1: HERO STATUS LOTO + LIVE MIRROR LCD 16x2 -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+      <!-- Kartu Status Interlock K3 Utama -->
+      <div id="heroCard" class="lg:col-span-7 rounded-2xl bg-white border-2 border-emerald-500/40 shadow-sm p-5 sm:p-6 flex flex-col justify-between gap-5 transition-all">
+        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div class="flex items-start gap-4">
+            <div id="heroIconWrap" class="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 pulse-green">
+              <i id="heroIcon" data-lucide="shield-check" class="w-8 h-8"></i>
+            </div>
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span id="heroBadge" class="px-2.5 py-0.5 rounded-full text-xs font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-800">
+                  UNIT AMAN
+                </span>
+                <span class="text-xs text-slate-500 font-mono-tech">Update: <span id="lastUpdateText">-</span></span>
+              </div>
+              <h2 id="heroTitle" class="text-xl sm:text-2xl font-extrabold text-slate-900 mt-1.5">
+                LOTO AMAN — UNIT SIAP OPERASI
+              </h2>
+              <p id="heroSubtitle" class="text-sm text-slate-600 mt-1">
+                Tidak ada personel melakukan perawatan. Starter mesin terhubung normal.
+              </p>
+            </div>
+          </div>
+
+          <div class="sm:text-right bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 shrink-0">
+            <div class="text-[11px] font-semibold uppercase text-slate-500">Mekanik Aktif</div>
+            <div class="text-2xl font-extrabold font-mono-tech text-slate-900 leading-tight">
+              <span id="activeCountNum">0</span> <span class="text-xs font-medium text-slate-500">Orang</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Indikator Fisik GPIO ESP32-S3 (Relay Starter, 1 Relay LED NO/NC, Input Starter) -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+          <!-- Relay Pemutus Starter -->
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center gap-3">
+            <div id="indStarterRelayIcon" class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+              <i data-lucide="zap" class="w-5 h-5"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[11px] font-semibold text-slate-500 uppercase">Relay Starter (GPIO 4)</div>
+              <div id="indStarterRelayText" class="text-xs font-bold text-emerald-700 truncate">LOW • Siap Start</div>
+            </div>
+          </div>
+
+          <!-- 1 Output Relay LED NO/NC -->
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center gap-3">
+            <div id="indLedRelayIcon" class="w-9 h-9 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <i data-lucide="lightbulb" class="w-5 h-5"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[11px] font-semibold text-slate-500 uppercase">Relay LED NO/NC (GPIO 5)</div>
+              <div id="indLedRelayText" class="text-xs font-bold text-emerald-700 truncate">NC • Lampu Hijau</div>
+            </div>
+          </div>
+
+          <!-- Status Sensor Starter -->
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center gap-3">
+            <div id="indEngineIcon" class="w-9 h-9 rounded-lg bg-slate-200 text-slate-600 flex items-center justify-center shrink-0">
+              <i data-lucide="gauge" class="w-5 h-5"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[11px] font-semibold text-slate-500 uppercase">Sensor Starter (GPIO 6)</div>
+              <div id="indEngineText" class="text-xs font-bold text-slate-700 truncate">Standby</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel Live Mirror LCD 16x2 (dengan Running Text Real-Time) -->
+      <div class="lg:col-span-5 rounded-2xl bg-[#0F172A] text-white shadow-sm p-5 sm:p-6 flex flex-col justify-between gap-4 border border-slate-800">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <i data-lucide="monitor" class="w-4 h-4 text-[#F5B800]"></i>
+            <h3 class="text-sm font-bold tracking-wide uppercase">Live Mirror LCD 16×2</h3>
+          </div>
+          <span id="lcdModePill" class="px-2 py-0.5 rounded-md bg-slate-800 text-[11px] font-mono-tech text-emerald-400 border border-slate-700">
+            NORMAL
+          </span>
+        </div>
+
+        <!-- Visual Modul LCD 16x2 -->
+        <div class="lcd-bezel rounded-xl p-3.5 border border-slate-700">
+          <div id="lcdScreenBox" class="lcd-screen rounded-lg px-4 py-3.5 font-mono-tech font-bold text-base sm:text-lg leading-relaxed overflow-hidden select-none">
+            <div id="lcdLine0" class="whitespace-pre overflow-hidden">KOMATSU PC200   </div>
+            <div id="lcdLine1" class="whitespace-pre overflow-hidden">LOTO: AMAN  [ON]</div>
+          </div>
+          <div class="flex items-center justify-between mt-2.5 text-[10px] text-slate-400 font-mono-tech px-1">
+            <span>ESP32-S3 • 4-BIT PARALLEL</span>
+            <span id="lcdRunningBadge">Running Text: Standby</span>
+          </div>
+        </div>
+
+        <!-- Status Hardware Tambahan -->
+        <div class="grid grid-cols-2 gap-2.5 text-xs">
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between">
+            <span class="text-slate-400">Modul RFID</span>
+            <span id="rfidHealthBadge" class="font-bold text-emerald-400">RC522 OK</span>
+          </div>
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between">
+            <span class="text-slate-400">Kartu Terdaftar</span>
+            <span id="totalCardsBadge" class="font-bold text-[#F5B800] font-mono-tech">0 / 20</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BARIS 2: PERSONEL AKTIF TAP-IN & MANAJEMEN KARTU RFID ONLINE -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+      <!-- Daftar Mekanik Sedang Tap-In (Aktif LOTO) -->
+      <div class="lg:col-span-5 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col">
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-lg bg-red-50 text-red-600 flex items-center justify-center">
+              <i data-lucide="hard-hat" class="w-4 h-4"></i>
+            </div>
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Personel Sedang Bekerja (Tap-In)</h3>
+              <p class="text-xs text-slate-500">Daftar nama tampil berjalan di LCD alat</p>
+            </div>
+          </div>
+          <span id="activeBadgeSmall" class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-bold">
+            0 Aktif
+          </span>
+        </div>
+
+        <div id="activeMechanicsList" class="p-5 flex-1 flex flex-col gap-3">
+          <!-- Diisi via JS -->
+        </div>
+      </div>
+
+      <!-- Manajemen Kartu RFID Online (Mekanik & Supervisor) -->
+      <div class="lg:col-span-7 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col">
+        <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+              <i data-lucide="credit-card" class="w-4 h-4"></i>
+            </div>
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Manajemen Kartu RFID Online</h3>
+              <p class="text-xs text-slate-500">Daftar & hapus kartu Mekanik / Supervisor secara langsung ke ESP32</p>
+            </div>
+          </div>
+
+          <button onclick="openAddCardModal()" class="px-3.5 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#F5B800] text-xs font-bold flex items-center gap-1.5 shadow-sm transition">
+            <i data-lucide="plus-circle" class="w-4 h-4"></i> Daftar Kartu Baru
+          </button>
+        </div>
+
+        <!-- Filter Tipe Kartu -->
+        <div class="px-5 pt-3 flex items-center justify-between flex-wrap gap-2">
+          <div class="flex items-center gap-1.5">
+            <button onclick="setCardFilter('ALL')" id="filterCardALL" class="px-3 py-1 rounded-lg text-xs font-bold bg-[#0F172A] text-white transition">Semua</button>
+            <button onclick="setCardFilter('MEKANIK')" id="filterCardMEKANIK" class="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition">Mekanik</button>
+            <button onclick="setCardFilter('SUPERVISOR')" id="filterCardSUPERVISOR" class="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition">Supervisor (Bypass)</button>
+          </div>
+          <span class="text-[11px] text-slate-500">
+            <i data-lucide="shield" class="w-3 h-3 inline -mt-0.5 text-amber-600"></i>
+            Kartu mekanik yang sedang Tap-In tidak dapat dihapus demi K3
+          </span>
+        </div>
+
+        <!-- Tabel Daftar Kartu -->
+        <div class="p-5 overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
+                <th class="pb-2.5 pr-3">Nama Personel</th>
+                <th class="pb-2.5 px-3">UID Kartu</th>
+                <th class="pb-2.5 px-3">Tipe Kartu</th>
+                <th class="pb-2.5 px-3">Status</th>
+                <th class="pb-2.5 pl-3 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="cardsTableBody" class="divide-y divide-slate-100 text-sm">
+              <!-- Diisi via JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- BARIS 3: RIWAYAT TAP-IN, TAP-OUT & BYPASS -->
+    <section class="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center">
+            <i data-lucide="history" class="w-4 h-4"></i>
+          </div>
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">Riwayat Aktivitas E-LOTO (Tap-In, Tap-Out & Bypass)</h3>
+            <p class="text-xs text-slate-500">Tersimpan otomatis di browser & disinkronkan dari ESP32-S3</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- Pencarian -->
+          <div class="relative">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+            <input id="historySearch" oninput="renderHistory()" type="text" placeholder="Cari nama / UID..." class="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#F5B800] w-44 sm:w-52" />
+          </div>
+
+          <!-- Filter Aksi -->
+          <select id="historyFilter" onchange="renderHistory()" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#F5B800]">
+            <option value="ALL">Semua Aktivitas</option>
+            <option value="TAP_IN">Tap-In (Kunci)</option>
+            <option value="TAP_OUT">Tap-Out (Buka)</option>
+            <option value="BYPASS">Bypass Supervisor</option>
+            <option value="STARTER_BLOCKED">Starter Diblokir</option>
+            <option value="CARD_ADDED">Daftar Kartu</option>
+            <option value="CARD_DELETED">Hapus Kartu</option>
+            <option value="ACCESS_DENIED">Kartu Ilegal</option>
+          </select>
+
+          <button onclick="exportHistoryCSV()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> Export CSV
+          </button>
+
+          <button onclick="confirmClearHistory()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1 transition">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Bersihkan
+          </button>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
+            <tr>
+              <th class="py-3 px-5">Waktu</th>
+              <th class="py-3 px-4">Aktivitas</th>
+              <th class="py-3 px-4">Personel</th>
+              <th class="py-3 px-4">Tipe</th>
+              <th class="py-3 px-4">UID</th>
+              <th class="py-3 px-5">Keterangan</th>
+            </tr>
+          </thead>
+          <tbody id="historyTableBody" class="divide-y divide-slate-100 text-xs sm:text-sm">
+            <!-- Diisi via JS -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="bg-white border-t border-slate-200 mt-8">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <span>&copy; 2026 <strong class="text-slate-700">E-LOTO SYSTEM — KOMATSU PC200</strong> • Safety First (K3)</span>
+      <span class="font-mono-tech text-[11px]">ESP32-S3 + RC522 + Relay NO/NC + MQTT WebSocket</span>
+    </div>
+  </footer>
+
+  <!-- ================== MODAL: DAFTAR KARTU BARU ================== -->
+  <div id="addCardModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+      <div class="bg-[#0F172A] text-white px-5 py-4 flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <i data-lucide="user-plus" class="w-5 h-5 text-[#F5B800]"></i>
+          <h3 class="font-bold text-sm">Daftarkan Kartu RFID Baru</h3>
+        </div>
+        <button onclick="closeAddCardModal()" class="text-slate-400 hover:text-white p-1">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <form onsubmit="submitAddCard(event)" class="p-5 space-y-4">
+        <!-- Pilih Tipe Kartu -->
+        <div>
+          <label class="block text-xs font-bold text-slate-700 uppercase mb-2">Tipe Kartu</label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="cursor-pointer">
+              <input type="radio" name="cardRole" value="MEKANIK" checked class="peer sr-only" />
+              <div class="p-3 rounded-xl border-2 border-slate-200 peer-checked:border-[#0F172A] peer-checked:bg-slate-50 transition">
+                <div class="flex items-center gap-2 font-bold text-xs text-slate-900">
+                  <i data-lucide="wrench" class="w-4 h-4 text-blue-600"></i> Mekanik
+                </div>
+                <p class="text-[11px] text-slate-500 mt-1">Lock & Unlock LOTO saat perbaikan.</p>
+              </div>
+            </label>
+
+            <label class="cursor-pointer">
+              <input type="radio" name="cardRole" value="SUPERVISOR" class="peer sr-only" />
+              <div class="p-3 rounded-xl border-2 border-slate-200 peer-checked:border-[#F5B800] peer-checked:bg-amber-50/70 transition">
+                <div class="flex items-center gap-2 font-bold text-xs text-slate-900">
+                  <i data-lucide="key-round" class="w-4 h-4 text-amber-600"></i> Supervisor
+                </div>
+                <p class="text-[11px] text-slate-500 mt-1">Bypass darurat jika kartu mekanik hilang.</p>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Nama Personel -->
+        <div>
+          <label for="inputCardName" class="block text-xs font-bold text-slate-700 uppercase mb-1.5">Nama Personel</label>
+          <input id="inputCardName" type="text" maxlength="24" required placeholder="Contoh: Budi Santoso" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#F5B800]" />
+        </div>
+
+        <!-- UID Kartu + Tombol Scan Langsung dari ESP32 -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label for="inputCardUid" class="block text-xs font-bold text-slate-700 uppercase">UID Kartu (Hex)</label>
+            <button type="button" id="btnScanEsp" onclick="triggerScanFromEsp()" class="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1">
+              <i data-lucide="radio" class="w-3.5 h-3.5"></i> Scan via ESP32
+            </button>
+          </div>
+          <input id="inputCardUid" type="text" maxlength="24" required placeholder="Contoh: A1B2C3D4" oninput="this.value=this.value.toUpperCase().replace(/[^0-9A-F: ]/g,'')" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono-tech text-sm uppercase focus:outline-none focus:ring-2 focus:ring-[#F5B800]" />
+          <p id="scanStatusHint" class="text-[11px] text-slate-500 mt-1.5">
+            Ketik UID secara manual (8/14 digit hex) atau klik <strong>Scan via ESP32</strong> lalu tempelkan kartu ke alat.
+          </p>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="closeAddCardModal()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition">
+            Batal
+          </button>
+          <button type="submit" class="px-4 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#F5B800] text-xs font-bold flex items-center gap-1.5 transition">
+            <i data-lucide="save" class="w-4 h-4"></i> Simpan & Kirim ke Alat
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================== MODAL: PENGATURAN MQTT ================== -->
+  <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+      <div class="bg-[#0F172A] text-white px-5 py-4 flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <i data-lucide="settings" class="w-5 h-5 text-[#F5B800]"></i>
+          <h3 class="font-bold text-sm">Konfigurasi Koneksi MQTT</h3>
+        </div>
+        <button onclick="closeSettingsModal()" class="text-slate-400 hover:text-white p-1">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <form onsubmit="saveSettings(event)" class="p-5 space-y-4">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Broker WebSocket URL</label>
+          <input id="cfgBroker" type="text" required class="w-full px-3.5 py-2 rounded-xl border border-slate-300 font-mono-tech text-xs focus:outline-none focus:ring-2 focus:ring-[#F5B800]" />
+          <p class="text-[11px] text-slate-500 mt-1">Default EMQX WSS: <code>wss://broker.emqx.io:8084/mqtt</code></p>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Topic Prefix</label>
+            <input id="cfgPrefix" type="text" required class="w-full px-3.5 py-2 rounded-xl border border-slate-300 font-mono-tech text-xs focus:outline-none focus:ring-2 focus:ring-[#F5B800]" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Unit ID (CN)</label>
+            <input id="cfgUnitId" type="text" required class="w-full px-3.5 py-2 rounded-xl border border-slate-300 font-mono-tech text-xs focus:outline-none focus:ring-2 focus:ring-[#F5B800]" />
+          </div>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="closeSettingsModal()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Batal</button>
+          <button type="submit" class="px-4 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#F5B800] text-xs font-bold">Simpan & Hubungkan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================== MODAL: KONFIRMASI CUSTOM (PENGGANTI confirm()) ================== -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-5 border border-slate-200 space-y-4">
+      <div class="flex items-start gap-3">
+        <div class="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+          <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h3 id="confirmTitle" class="font-bold text-slate-900 text-sm">Konfirmasi</h3>
+          <p id="confirmMessage" class="text-xs text-slate-600 mt-1">Apakah Anda yakin?</p>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+        <button onclick="closeConfirmModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Batal</button>
+        <button id="confirmOkBtn" class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
+
+  <!-- ================== JAVASCRIPT LOGIKA DASHBOARD ================== -->
+  <script>
+    // ================== KONFIGURASI & STATE APLIKASI ==================
+    const STORAGE_CFG_KEY  = 'eloto_pc200_cfg_v2';
+    const STORAGE_HIST_KEY = 'eloto_pc200_hist_v2';
+
+    let config = {
+      broker: 'wss://broker.emqx.io:8084/mqtt',
+      prefix: 'eloto-bengkelku-2026',
+      unitId: '6767'
+    };
+
+    let appMode       = 'LIVE'; // 'LIVE' atau 'SIM'
+    let mqttClient    = null;
+    let mqttConnected = false;
+    let hwOnline      = false;
+    let cardFilter    = 'ALL';
+
+    // State Status Perangkat
+    let deviceState = {
+      unit_id: '6767',
+      unit_name: 'KOMATSU PC200',
+      status: 'AMAN',
+      relay_starter: false,
+      relay_led_no: false,
+      starter_active: false,
+      rfid_ok: true,
+      scan_mode: false,
+      active_count: 0,
+      last_update: '-',
+      mekanik_aktif: []
+    };
+
+    // State Kartu RFID
+    let cardsState = {
+      max_cards: 20,
+      cards: []
+    };
+
+    // Data Awal Khusus Mode Simulasi
+    const simInitialCards = [
+      { uid: '93CC8911', nama: 'Andhika Pratama', role: 'MEKANIK',    active: false, tap_in: '' },
+      { uid: 'D3721E13', nama: 'Pinaka Riyan',    role: 'MEKANIK',    active: false, tap_in: '' },
+      { uid: '55667788', nama: 'Mas Zaenal',      role: 'MEKANIK',    active: false, tap_in: '' },
+      { uid: 'C0FFEE99', nama: 'Supervisor K3',   role: 'SUPERVISOR', active: false, tap_in: '' }
+    ];
+
+    let historyList     = [];
+    let scanCountdown   = null;
+    let confirmCallback = null;
+
+    // State Running Text LCD Mirror
+    let lcdTempMsg   = null;
+    let lcdMarquee   = '';
+    let lcdScrollIdx = 0;
+
+    // ================== INISIALISASI ==================
+    window.addEventListener('DOMContentLoaded', () => {
+      lucide.createIcons();
+      loadConfig();
+      loadHistoryFromStorage();
+      startLiveClock();
+      startLcdLoop();
+      renderAll();
+
+      // Mulai di mode Live MQTT (otomatis fallback ke Simulasi jika WebSocket dibatasi sandbox)
+      setAppMode('LIVE', { silent: true });
+    });
+
+    function loadConfig() {
+      try {
+        const saved = localStorage.getItem(STORAGE_CFG_KEY);
+        if (saved) config = { ...config, ...JSON.parse(saved) };
+      } catch (e) {}
+      document.getElementById('navUnitBadge').textContent = config.unitId;
+    }
+
+    function loadHistoryFromStorage() {
+      try {
+        const saved = localStorage.getItem(STORAGE_HIST_KEY);
+        if (saved) historyList = JSON.parse(saved);
+      } catch (e) {
+        historyList = [];
+      }
+    }
+
+    function saveHistoryToStorage() {
+      try {
+        localStorage.setItem(STORAGE_HIST_KEY, JSON.stringify(historyList.slice(0, 400)));
+      } catch (e) {}
+    }
+
+    function formatNowWIB() {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const d = `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+      const t = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      return {
+        display: `${d} ${t}`,
+        iso: now.toISOString()
+      };
+    }
+
+    function formatUidDisplay(uid) {
+      const clean = String(uid || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      return clean.match(/.{1,2}/g)?.join(':') || uid || '-';
+    }
+
+    function startLiveClock() {
+      const tick = () => {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const el = document.getElementById('liveClock');
+        if (el) {
+          el.textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} WIB`;
+        }
+        updateDurationsOnly();
+      };
+      tick();
+      setInterval(tick, 1000);
+    }
+
+    // ================== SWITCH MODE (LIVE vs SIMULASI) ==================
+    function setAppMode(mode, options = {}) {
+      const { silent = false, sandboxFallback = false } = options;
+      appMode = mode;
+
+      const btnLive = document.getElementById('btnModeLive');
+      const btnSim  = document.getElementById('btnModeSim');
+      const simBar  = document.getElementById('simulatorBar');
+      const simHint = document.getElementById('simBarHint');
+
+      if (mode === 'SIM') {
+        if (mqttClient) {
+          try { mqttClient.end(true); } catch (e) {}
+          mqttClient    = null;
+          mqttConnected = false;
+        }
+
+        btnSim.className  = 'px-2.5 py-1 text-xs font-semibold rounded-lg transition-all bg-[#F5B800] text-[#0F172A]';
+        btnLive.className = 'px-2.5 py-1 text-xs font-semibold rounded-lg transition-all text-slate-300 hover:text-white';
+        simBar.classList.remove('hidden');
+
+        if (simHint) {
+          simHint.textContent = sandboxFallback
+            ? 'WebSocket eksternal dibatasi di preview — Mode Simulasi aktif otomatis (buka file HTML di browser lokal untuk Live ESP32-S3):'
+            : 'Klik kartu di kanan untuk uji Tap-In/Out, Bypass Supervisor, atau Uji Starter:';
+        }
+
+        if (cardsState.cards.length === 0) {
+          cardsState.cards = JSON.parse(JSON.stringify(simInitialCards));
+        }
+        hwOnline = true;
+        rebuildSimDeviceState();
+        updateConnectionPills();
+        renderSimQuickCards();
+        renderAll();
+
+        if (!silent) showToast('Mode Simulasi aktif. Silakan uji coba seluruh fitur E-LOTO.', 'info');
+      } else {
+        btnLive.className = 'px-2.5 py-1 text-xs font-semibold rounded-lg transition-all bg-[#F5B800] text-[#0F172A]';
+        btnSim.className  = 'px-2.5 py-1 text-xs font-semibold rounded-lg transition-all text-slate-300 hover:text-white';
+        simBar.classList.add('hidden');
+        hwOnline = false;
+        updateConnectionPills('CONNECTING');
+        const started = connectMQTT();
+        if (started && !silent) showToast('Menghubungkan ke Live MQTT ESP32-S3...', 'info');
+      }
+    }
+
+    // ================== INTEGRASI MQTT WEBSOCKET ==================
+    function getTopic(suffix) {
+      return `${config.prefix}/${config.unitId}/${suffix}`;
+    }
+
+    function isSandboxBlockedError(err) {
+      const msg = String((err && err.message) || err || '').toLowerCase();
+      return msg.includes('not allowed') || msg.includes('canvas') || msg.includes('security') || msg.includes('csp');
+    }
+
+    function fallbackToSimMode() {
+      if (mqttClient) {
+        try { mqttClient.end(true); } catch (e) {}
+        mqttClient = null;
+      }
+      mqttConnected = false;
+      setAppMode('SIM', { silent: true, sandboxFallback: true });
+      showToast(
+        'Koneksi WebSocket MQTT dibatasi di preview. Dialihkan otomatis ke Mode Simulasi. Buka file index.html langsung di browser untuk Live ESP32-S3.',
+        'warning',
+        5500
+      );
+    }
+
+    function connectMQTT() {
+      if (mqttClient) {
+        try { mqttClient.end(true); } catch (e) {}
+        mqttClient = null;
+      }
+
+      if (typeof mqtt === 'undefined') {
+        fallbackToSimMode();
+        return false;
+      }
+
+      mqttConnected = false;
+      updateConnectionPills('CONNECTING');
+
+      try {
+        const clientId = 'web-pc200-' + Math.random().toString(16).substring(2, 10);
+        mqttClient = mqtt.connect(config.broker, {
+          clientId,
+          clean: true,
+          connectTimeout: 8000,
+          reconnectPeriod: 4000
+        });
+
+        mqttClient.on('connect', () => {
+          mqttConnected = true;
+          updateConnectionPills('CONNECTED');
+          showToast('Terhubung ke Broker MQTT.', 'success');
+
+          const topics = [
+            getTopic('lwt'),
+            getTopic('status'),
+            getTopic('cards'),
+            getTopic('event'),
+            getTopic('history'),
+            getTopic('scan'),
+            getTopic('ack')
+          ];
+          mqttClient.subscribe(topics, (err) => {
+            if (!err) requestSync();
+          });
+        });
+
+        mqttClient.on('reconnect', () => {
+          mqttConnected = false;
+          updateConnectionPills('CONNECTING');
+        });
+
+        mqttClient.on('close', () => {
+          mqttConnected = false;
+          if (appMode === 'LIVE') hwOnline = false;
+          updateConnectionPills('DISCONNECTED');
+        });
+
+        mqttClient.on('error', (err) => {
+          if (isSandboxBlockedError(err)) {
+            fallbackToSimMode();
+            return;
+          }
+          mqttConnected = false;
+          updateConnectionPills('DISCONNECTED');
+        });
+
+        mqttClient.on('message', (topic, message) => {
+          if (appMode !== 'LIVE') return;
+          handleMqttMessage(topic, message.toString());
+        });
+
+        return true;
+      } catch (err) {
+        if (isSandboxBlockedError(err)) {
+          fallbackToSimMode();
+        } else {
+          mqttConnected = false;
+          updateConnectionPills('DISCONNECTED');
+          showToast('Gagal menghubungkan MQTT. Cek konfigurasi broker.', 'error');
+        }
+        return false;
+      }
+    }
+
+    function sendCommand(payloadObj) {
+      if (appMode === 'SIM') return false;
+      if (!mqttClient || !mqttConnected) {
+        showToast('MQTT belum terhubung! Tidak dapat mengirim perintah ke ESP32.', 'error');
+        return false;
+      }
+      mqttClient.publish(getTopic('cmd'), JSON.stringify(payloadObj));
+      return true;
+    }
+
+    function requestSync() {
+      if (appMode === 'SIM') {
+        rebuildSimDeviceState();
+        renderAll();
+        showToast('Data simulasi disinkronkan.', 'info');
+        return;
+      }
+      if (sendCommand({ action: 'sync' })) {
+        showToast('Meminta sinkronisasi data dari ESP32-S3...', 'info');
+      }
+    }
+
+    function handleMqttMessage(topic, payloadStr) {
+      if (topic === getTopic('lwt')) {
+        hwOnline = (payloadStr.trim().toUpperCase() === 'ONLINE');
+        updateConnectionPills('CONNECTED');
+        return;
+      }
+
+      let data;
+      try {
+        data = JSON.parse(payloadStr);
+      } catch (e) {
+        return;
+      }
+
+      if (topic === getTopic('status')) {
+        hwOnline    = true;
+        deviceState = { ...deviceState, ...data };
+        updateConnectionPills('CONNECTED');
+        rebuildLcdMarquee();
+        renderAll();
+      } else if (topic === getTopic('cards')) {
+        cardsState = {
+          max_cards: data.max_cards || 20,
+          cards: Array.isArray(data.cards) ? data.cards : []
+        };
+        renderCardsTable();
+        renderTotalCardsBadge();
+      } else if (topic === getTopic('event')) {
+        mergeHistoryEvents([data]);
+        renderHistory();
+        if (data.action === 'TAP_IN') {
+          showLcdTemp(data.nama, 'TAP-IN BERHASIL ', 2200);
+          showToast(`TAP-IN: ${data.nama} mengunci LOTO.`, 'warning');
+        } else if (data.action === 'TAP_OUT') {
+          showLcdTemp(data.nama, 'TAP-OUT BERHASIL', 2200);
+          showToast(`TAP-OUT: ${data.nama} melepas LOTO.`, 'success');
+        } else if (data.action === 'BYPASS') {
+          showLcdTemp('BYPASS SPV OK!  ', data.nama, 3000);
+          showToast(`BYPASS SUPERVISOR oleh ${data.nama}!`, 'warning', 5000);
+        } else if (data.action === 'STARTER_BLOCKED') {
+          showToast('PERINGATAN! Seseorang mencoba starter saat LOTO AKTIF!', 'error', 5000);
+        } else if (data.action === 'ACCESS_DENIED') {
+          showLcdTemp('AKSES DITOLAK!  ', 'Kartu Ilegal    ', 2500);
+          showToast(`Kartu tidak terdaftar (${formatUidDisplay(data.uid)}) ditolak!`, 'error');
+        }
+      } else if (topic === getTopic('history')) {
+        if (Array.isArray(data.events)) {
+          mergeHistoryEvents(data.events);
+          renderHistory();
+        }
+      } else if (topic === getTopic('scan')) {
+        handleIncomingScanUid(data);
+      } else if (topic === getTopic('ack')) {
+        showToast(data.message || 'Respons diterima dari ESP32.', data.ok ? 'success' : 'error', 4200);
+      }
+    }
+
+    function mergeHistoryEvents(incoming) {
+      const existingIds = new Set(historyList.map((e) => e.id));
+      let added = false;
+      for (const ev of incoming) {
+        if (!ev || !ev.id) continue;
+        if (!existingIds.has(ev.id)) {
+          historyList.push(ev);
+          existingIds.add(ev.id);
+          added = true;
+        }
+      }
+      if (added) {
+        historyList.sort((a, b) => {
+          const ta = a.iso ? Date.parse(a.iso) : 0;
+          const tb = b.iso ? Date.parse(b.iso) : 0;
+          if (tb !== ta) return tb - ta;
+          return String(b.id).localeCompare(String(a.id));
+        });
+        saveHistoryToStorage();
+      }
+    }
+
+    // ================== SIMULATOR INTERAKTIF ==================
+    function rebuildSimDeviceState() {
+      const aktif = cardsState.cards
+        .filter((c) => c.role === 'MEKANIK' && c.active)
+        .map((c) => ({
+          uid: c.uid,
+          nama: c.nama,
+          tap_in: c.tap_in,
+          tap_in_iso: c.tap_in_iso || ''
+        }));
+
+      const isAktif = aktif.length > 0;
+      deviceState = {
+        ...deviceState,
+        unit_id: config.unitId,
+        unit_name: 'KOMATSU PC200',
+        status: isAktif ? 'LOTO_AKTIF' : 'AMAN',
+        relay_starter: isAktif,
+        relay_led_no: isAktif,
+        active_count: aktif.length,
+        last_update: formatNowWIB().display,
+        mekanik_aktif: aktif
+      };
+      rebuildLcdMarquee();
+    }
+
+    function simAddEvent(action, uid, nama, role, note) {
+      const now = formatNowWIB();
+      const ev = {
+        id: `${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        time: now.display,
+        iso: now.iso,
+        action,
+        uid,
+        nama,
+        role,
+        note
+      };
+      historyList.unshift(ev);
+      saveHistoryToStorage();
+      renderHistory();
+    }
+
+    function simTapCard(uid) {
+      const card = cardsState.cards.find((c) => c.uid === uid);
+      if (!card) return;
+
+      if (card.role === 'SUPERVISOR') {
+        const aktifCount = cardsState.cards.filter((c) => c.role === 'MEKANIK' && c.active).length;
+        if (aktifCount > 0) {
+          cardsState.cards.forEach((c) => {
+            if (c.role === 'MEKANIK' && c.active) {
+              c.active     = false;
+              c.tap_in     = '';
+              c.tap_in_iso = '';
+            }
+          });
+          rebuildSimDeviceState();
+          showLcdTemp('BYPASS SPV OK!  ', card.nama, 3000);
+          simAddEvent('BYPASS', card.uid, card.nama, 'SUPERVISOR', `Bypass darurat ${aktifCount} mekanik aktif`);
+          showToast(`BYPASS SUPERVISOR oleh ${card.nama}. LOTO kini AMAN.`, 'warning', 4500);
+        } else {
+          showLcdTemp(card.nama, 'LOTO Sudah Aman ', 2000);
+          showToast(`${card.nama}: LOTO sudah dalam kondisi AMAN.`, 'info');
+        }
+      } else {
+        card.active = !card.active;
+        if (card.active) {
+          const now = formatNowWIB();
+          card.tap_in     = now.display;
+          card.tap_in_iso = now.iso;
+          rebuildSimDeviceState();
+          showLcdTemp(card.nama, 'TAP-IN BERHASIL ', 2200);
+          simAddEvent('TAP_IN', card.uid, card.nama, 'MEKANIK', 'Mengunci LOTO (Mulai Kerja)');
+          showToast(`TAP-IN: ${card.nama} mengunci KOMATSU PC200.`, 'warning');
+        } else {
+          card.tap_in     = '';
+          card.tap_in_iso = '';
+          rebuildSimDeviceState();
+          showLcdTemp(card.nama, 'TAP-OUT BERHASIL', 2200);
+          simAddEvent('TAP_OUT', card.uid, card.nama, 'MEKANIK', 'Melepas LOTO (Selesai Kerja)');
+          showToast(`TAP-OUT: ${card.nama} selesai bekerja.`, 'success');
+        }
+      }
+
+      renderSimQuickCards();
+      renderAll();
+    }
+
+    function simTapIllegal() {
+      const fakeUid = 'DEADBEEF';
+      showLcdTemp('AKSES DITOLAK!  ', 'Kartu Ilegal    ', 2500);
+      simAddEvent('ACCESS_DENIED', fakeUid, 'Tidak Terdaftar', 'UNKNOWN', 'Percobaan tap kartu ilegal');
+      showToast('AKSES DITOLAK! Kartu tidak terdaftar (DE:AD:BE:EF).', 'error');
+    }
+
+    function simToggleStarter() {
+      deviceState.starter_active = !deviceState.starter_active;
+      const btn = document.getElementById('btnSimStarter');
+
+      if (deviceState.starter_active) {
+        btn.innerHTML = `<i data-lucide="square" class="w-3.5 h-3.5"></i> Lepas Starter`;
+        if (deviceState.status === 'LOTO_AKTIF') {
+          simAddEvent('STARTER_BLOCKED', '-', 'Sistem Starter', 'SYSTEM', 'Starter diblokir, LOTO aktif');
+          showToast('PERINGATAN! Starter DIBLOKIR karena LOTO masih AKTIF!', 'error', 4500);
+        } else {
+          showToast('Starter aktif — Mesin KOMATSU PC200 menyala normal.', 'success');
+        }
+      } else {
+        btn.innerHTML = `<i data-lucide="key-round" class="w-3.5 h-3.5"></i> Uji Starter`;
+      }
+      lucide.createIcons();
+      renderAll();
+    }
+
+    function renderSimQuickCards() {
+      const wrap = document.getElementById('simQuickCards');
+      if (!wrap) return;
+      wrap.innerHTML = cardsState.cards.map((c) => {
+        const isSpv = c.role === 'SUPERVISOR';
+        const baseCls = isSpv
+          ? 'bg-amber-200 hover:bg-amber-300 text-amber-950 border-amber-400'
+          : c.active
+            ? 'bg-red-600 hover:bg-red-700 text-white border-red-700'
+            : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300';
+        const badge = isSpv ? 'SPV' : (c.active ? 'AKTIF' : 'TAP');
+        return `
+          <button onclick="simTapCard('${escapeHtml(c.uid)}')" class="px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition ${baseCls}">
+            <span>${escapeHtml(c.nama.split(' ')[0])}</span>
+            <span class="text-[10px] opacity-80 font-mono-tech">[${badge}]</span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    // ================== LIVE MIRROR LCD 16x2 (RUNNING TEXT) ==================
+    function showLcdTemp(l0, l1, ms = 2200) {
+      lcdTempMsg = {
+        l0: String(l0 || '').padEnd(16, ' ').slice(0, 16),
+        l1: String(l1 || '').padEnd(16, ' ').slice(0, 16),
+        until: Date.now() + ms
+      };
+    }
+
+    function rebuildLcdMarquee() {
+      const list = deviceState.mekanik_aktif || [];
+      if (list.length === 0) {
+        lcdMarquee   = '';
+        lcdScrollIdx = 0;
+        return;
+      }
+      const names = list.map((m) => m.nama).join(', ');
+      lcdMarquee   = `   AKTIF: ${names}   `;
+      lcdScrollIdx = 0;
+    }
+
+    function startLcdLoop() {
+      setInterval(() => {
+        const line0El  = document.getElementById('lcdLine0');
+        const line1El  = document.getElementById('lcdLine1');
+        const screenEl = document.getElementById('lcdScreenBox');
+        const pillEl   = document.getElementById('lcdModePill');
+        const runEl    = document.getElementById('lcdRunningBadge');
+        if (!line0El || !line1El) return;
+
+        const isAktif = deviceState.status === 'LOTO_AKTIF';
+
+        // Prioritas 1: Starter Ditekan
+        if (deviceState.starter_active) {
+          if (isAktif) {
+            screenEl.className = 'lcd-screen-alarm rounded-lg px-4 py-3.5 font-mono-tech font-bold text-base sm:text-lg leading-relaxed overflow-hidden select-none';
+            line0El.textContent = 'STARTER DIBLOKIR';
+            line1El.textContent = 'LOTO MASIH AKTIF';
+            pillEl.textContent  = 'ALARM';
+            pillEl.className    = 'px-2 py-0.5 rounded-md bg-red-900/80 text-[11px] font-mono-tech text-red-200 border border-red-700';
+          } else {
+            screenEl.className = 'lcd-screen rounded-lg px-4 py-3.5 font-mono-tech font-bold text-base sm:text-lg leading-relaxed overflow-hidden select-none';
+            line0El.textContent = 'STARTING ENGINE ';
+            line1El.textContent = 'KOMATSU PC200...';
+            pillEl.textContent  = 'CRANKING';
+          }
+          runEl.textContent = 'Override: Starter';
+          return;
+        }
+
+        screenEl.className = 'lcd-screen rounded-lg px-4 py-3.5 font-mono-tech font-bold text-base sm:text-lg leading-relaxed overflow-hidden select-none';
+
+        // Prioritas 2: Notifikasi Sementara
+        if (lcdTempMsg && Date.now() < lcdTempMsg.until) {
+          line0El.textContent = lcdTempMsg.l0;
+          line1El.textContent = lcdTempMsg.l1;
+          pillEl.textContent  = 'NOTIFIKASI';
+          runEl.textContent   = 'Pesan Sementara';
+          return;
+        } else {
+          lcdTempMsg = null;
+        }
+
+        // Prioritas 3: Scan Mode
+        if (deviceState.scan_mode) {
+          line0El.textContent = 'DAFTAR KARTU WEB';
+          line1El.textContent = 'Tap Kartu RFID..';
+          pillEl.textContent  = 'SCAN MODE';
+          pillEl.className    = 'px-2 py-0.5 rounded-md bg-amber-900/70 text-[11px] font-mono-tech text-amber-300 border border-amber-700';
+          runEl.textContent   = 'Menunggu Kartu...';
+          return;
+        }
+
+        // Prioritas 4: Normal (LOTO AMAN vs LOTO AKTIF dengan Running Text)
+        if (isAktif) {
+          const cnt = (deviceState.mekanik_aktif || []).length;
+          line0El.textContent = `LOTO AKTIF (${cnt})`.padEnd(16, ' ').slice(0, 16);
+
+          if (lcdMarquee.length > 16) {
+            let win = '';
+            for (let i = 0; i < 16; i++) {
+              win += lcdMarquee[(lcdScrollIdx + i) % lcdMarquee.length];
+            }
+            line1El.textContent = win;
+            lcdScrollIdx = (lcdScrollIdx + 1) % lcdMarquee.length;
+          } else {
+            line1El.textContent = (lcdMarquee || 'Mesin Terkunci  ').padEnd(16, ' ').slice(0, 16);
+          }
+
+          pillEl.textContent = 'LOTO AKTIF';
+          pillEl.className   = 'px-2 py-0.5 rounded-md bg-red-900/70 text-[11px] font-mono-tech text-red-300 border border-red-700';
+          runEl.textContent  = 'Running Text: Aktif';
+        } else {
+          const onlineTag = (appMode === 'SIM' || hwOnline) ? '[ON]' : '[OFF]';
+          line0El.textContent = 'KOMATSU PC200   ';
+          line1El.textContent = `LOTO: AMAN ${onlineTag}`.padEnd(16, ' ').slice(0, 16);
+          pillEl.textContent  = 'NORMAL';
+          pillEl.className    = 'px-2 py-0.5 rounded-md bg-slate-800 text-[11px] font-mono-tech text-emerald-400 border border-slate-700';
+          runEl.textContent   = 'Running Text: Standby';
+        }
+      }, 340);
+    }
+
+    // ================== RENDER TAMPILAN DASHBOARD ==================
+    function updateConnectionPills(state) {
+      const mDot  = document.getElementById('mqttDot');
+      const mLbl  = document.getElementById('mqttLabel');
+      const hDot  = document.getElementById('hwDot');
+      const hLbl  = document.getElementById('hwLabel');
+
+      if (appMode === 'SIM') {
+        mDot.className   = 'w-2.5 h-2.5 rounded-full bg-[#F5B800]';
+        mLbl.textContent = 'Simulasi Lokal';
+        hDot.className   = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+        hLbl.textContent = 'Virtual ESP32';
+        return;
+      }
+
+      if (state === 'CONNECTED' || mqttConnected) {
+        mDot.className   = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+        mLbl.textContent = 'MQTT Online';
+      } else if (state === 'CONNECTING') {
+        mDot.className   = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+        mLbl.textContent = 'Menghubungkan...';
+      } else {
+        mDot.className   = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+        mLbl.textContent = 'MQTT Terputus';
+      }
+
+      if (hwOnline) {
+        hDot.className   = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+        hLbl.textContent = 'ESP32 Online';
+      } else {
+        hDot.className   = 'w-2.5 h-2.5 rounded-full bg-slate-500';
+        hLbl.textContent = 'ESP32 Offline';
+      }
+    }
+
+    function renderAll() {
+      renderHeroStatus();
+      renderActiveMechanics();
+      renderCardsTable();
+      renderTotalCardsBadge();
+      renderHistory();
+      lucide.createIcons();
+    }
+
+    function renderHeroStatus() {
+      const isAktif    = deviceState.status === 'LOTO_AKTIF';
+      const heroCard   = document.getElementById('heroCard');
+      const iconWrap   = document.getElementById('heroIconWrap');
+      const badge      = document.getElementById('heroBadge');
+      const title      = document.getElementById('heroTitle');
+      const subtitle   = document.getElementById('heroSubtitle');
+      const countEl    = document.getElementById('activeCountNum');
+      const lastUpdEl  = document.getElementById('lastUpdateText');
+
+      const srIcon     = document.getElementById('indStarterRelayIcon');
+      const srText     = document.getElementById('indStarterRelayText');
+      const lrIcon     = document.getElementById('indLedRelayIcon');
+      const lrText     = document.getElementById('indLedRelayText');
+      const engIcon    = document.getElementById('indEngineIcon');
+      const engText    = document.getElementById('indEngineText');
+      const rfidBadge  = document.getElementById('rfidHealthBadge');
+
+      const aktifCount = (deviceState.mekanik_aktif || []).length;
+      countEl.textContent   = aktifCount;
+      lastUpdEl.textContent = deviceState.last_update || '-';
+
+      if (isAktif) {
+        heroCard.className = 'lg:col-span-7 rounded-2xl bg-white border-2 border-red-500 shadow-md p-5 sm:p-6 flex flex-col justify-between gap-5 transition-all';
+        iconWrap.className = 'w-14 h-14 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center shrink-0 pulse-red';
+        iconWrap.innerHTML = '<i data-lucide="lock" class="w-8 h-8"></i>';
+        badge.className    = 'px-2.5 py-0.5 rounded-full text-xs font-extrabold uppercase tracking-wider bg-red-600 text-white';
+        badge.textContent  = 'DANGER • LOCKOUT AKTIF';
+        title.textContent  = 'LOTO AKTIF — MESIN TERKUNCI';
+        subtitle.textContent = `Terdapat ${aktifCount} mekanik sedang bekerja pada KOMATSU PC200. Jalur starter diputus otomatis.`;
+
+        srIcon.className   = 'w-9 h-9 rounded-lg bg-red-100 text-red-600 flex items-center justify-center shrink-0';
+        srText.className   = 'text-xs font-bold text-red-600 truncate';
+        srText.textContent = 'HIGH • Starter Terkunci';
+
+        lrIcon.className   = 'w-9 h-9 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0 shadow-sm';
+        lrText.className   = 'text-xs font-bold text-red-600 truncate';
+        lrText.textContent = 'ON (NO) • Lampu Merah';
+      } else {
+        heroCard.className = 'lg:col-span-7 rounded-2xl bg-white border-2 border-emerald-500/40 shadow-sm p-5 sm:p-6 flex flex-col justify-between gap-5 transition-all';
+        iconWrap.className = 'w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 pulse-green';
+        iconWrap.innerHTML = '<i data-lucide="shield-check" class="w-8 h-8"></i>';
+        badge.className    = 'px-2.5 py-0.5 rounded-full text-xs font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-800';
+        badge.textContent  = 'UNIT AMAN';
+        title.textContent  = 'LOTO AMAN — UNIT SIAP OPERASI';
+        subtitle.textContent = 'Tidak ada personel melakukan perawatan. Starter mesin KOMATSU PC200 siap digunakan.';
+
+        srIcon.className   = 'w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0';
+        srText.className   = 'text-xs font-bold text-emerald-700 truncate';
+        srText.textContent = 'LOW • Siap Start';
+
+        lrIcon.className   = 'w-9 h-9 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-sm';
+        lrText.className   = 'text-xs font-bold text-emerald-700 truncate';
+        lrText.textContent = 'OFF (NC) • Lampu Hijau';
+      }
+
+      if (deviceState.starter_active) {
+        if (isAktif) {
+          engIcon.className   = 'w-9 h-9 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0 animate-pulse';
+          engText.className   = 'text-xs font-bold text-red-600 truncate';
+          engText.textContent = 'DIBLOKIR (ALARM!)';
+        } else {
+          engIcon.className   = 'w-9 h-9 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0';
+          engText.className   = 'text-xs font-bold text-amber-700 truncate';
+          engText.textContent = 'Starting Engine...';
+        }
+      } else {
+        engIcon.className   = 'w-9 h-9 rounded-lg bg-slate-200 text-slate-600 flex items-center justify-center shrink-0';
+        engText.className   = 'text-xs font-bold text-slate-700 truncate';
+        engText.textContent = 'Standby';
+      }
+
+      if (deviceState.rfid_ok === false) {
+        rfidBadge.textContent = 'RC522 ERROR';
+        rfidBadge.className   = 'font-bold text-rose-400';
+      } else {
+        rfidBadge.textContent = 'RC522 OK';
+        rfidBadge.className   = 'font-bold text-emerald-400';
+      }
+    }
+
+    function computeDurationStr(iso) {
+      if (!iso) return '--:--:--';
+      const start = Date.parse(iso);
+      if (Number.isNaN(start)) return '--:--:--';
+      const diffSec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      const h = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+      const s = String(diffSec % 60).padStart(2, '0');
+      return `${h}:${m}:${s}`;
+    }
+
+    function updateDurationsOnly() {
+      document.querySelectorAll('[data-tapin-iso]').forEach((el) => {
+        el.textContent = computeDurationStr(el.getAttribute('data-tapin-iso'));
+      });
+    }
+
+    function renderActiveMechanics() {
+      const wrap  = document.getElementById('activeMechanicsList');
+      const badge = document.getElementById('activeBadgeSmall');
+      const list  = deviceState.mekanik_aktif || [];
+
+      badge.textContent = `${list.length} Aktif`;
+      badge.className   = list.length > 0
+        ? 'px-2.5 py-1 rounded-full bg-red-100 text-red-700 text-xs font-bold'
+        : 'px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-bold';
+
+      if (list.length === 0) {
+        wrap.innerHTML = `
+          <div class="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/70">
+            <div class="w-11 h-11 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mb-2.5">
+              <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+            </div>
+            <p class="text-sm font-bold text-slate-700">Tidak Ada Mekanik Tap-In</p>
+            <p class="text-xs text-slate-500 mt-1 max-w-xs">Semua gembok elektronik terbuka. KOMATSU PC200 dalam status aman untuk dioperasikan.</p>
+          </div>
+        `;
+        return;
+      }
+
+      wrap.innerHTML = list.map((m) => `
+        <div class="p-3.5 rounded-xl bg-red-50/70 border border-red-200 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-red-600 text-white font-extrabold flex items-center justify-center shrink-0 text-sm">
+              ${escapeHtml((m.nama || 'M').slice(0, 2).toUpperCase())}
+            </div>
+            <div class="min-w-0">
+              <div class="font-bold text-slate-900 text-sm truncate">${escapeHtml(m.nama)}</div>
+              <div class="text-[11px] text-slate-600 font-mono-tech mt-0.5">
+                Tap-In: ${escapeHtml(m.tap_in || '-')}
+              </div>
+            </div>
+          </div>
+          <div class="text-right shrink-0">
+            <div class="text-[10px] font-bold uppercase text-red-600">Durasi LOTO</div>
+            <div class="text-sm font-extrabold font-mono-tech text-slate-900" data-tapin-iso="${escapeHtml(m.tap_in_iso || '')}">
+              ${computeDurationStr(m.tap_in_iso)}
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderTotalCardsBadge() {
+      const el = document.getElementById('totalCardsBadge');
+      if (el) el.textContent = `${cardsState.cards.length} / ${cardsState.max_cards || 20}`;
+    }
+
+    function setCardFilter(filter) {
+      cardFilter = filter;
+      ['ALL', 'MEKANIK', 'SUPERVISOR'].forEach((k) => {
+        const btn = document.getElementById(`filterCard${k}`);
+        if (!btn) return;
+        btn.className = (k === filter)
+          ? 'px-3 py-1 rounded-lg text-xs font-bold bg-[#0F172A] text-white transition'
+          : 'px-3 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition';
+      });
+      renderCardsTable();
+      lucide.createIcons();
+    }
+
+    function renderCardsTable() {
+      const tbody = document.getElementById('cardsTableBody');
+      if (!tbody) return;
+
+      const filtered = cardsState.cards.filter((c) => cardFilter === 'ALL' || c.role === cardFilter);
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="5" class="py-8 text-center text-xs text-slate-500">
+              Belum ada kartu terdaftar untuk kategori ini. Klik <strong>Daftar Kartu Baru</strong> untuk menambahkan.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((c) => {
+        const isSpv = c.role === 'SUPERVISOR';
+        const roleBadge = isSpv
+          ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-bold"><i data-lucide="key-round" class="w-3 h-3"></i> SUPERVISOR</span>`
+          : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[11px] font-bold"><i data-lucide="wrench" class="w-3 h-3"></i> MEKANIK</span>`;
+
+        const statusBadge = isSpv
+          ? `<span class="text-xs font-semibold text-amber-700">Bypass Ready</span>`
+          : c.active
+            ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[11px] font-bold"><span class="w-1.5 h-1.5 rounded-full bg-red-600"></span> Sedang LOTO</span>`
+            : `<span class="text-xs text-slate-500">Standby</span>`;
+
+        const delBtn = (!isSpv && c.active)
+          ? `<button disabled title="Tidak bisa hapus saat aktif LOTO" class="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-400 text-xs font-semibold cursor-not-allowed">Terkunci</button>`
+          : `<button onclick="requestDeleteCard('${escapeHtml(c.uid)}', '${escapeHtml(c.nama)}', '${escapeHtml(c.role)}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white text-xs font-bold transition inline-flex items-center gap-1"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus</button>`;
+
+        return `
+          <tr class="hover:bg-slate-50/80 transition">
+            <td class="py-3 pr-3 font-bold text-slate-900">${escapeHtml(c.nama)}</td>
+            <td class="py-3 px-3 font-mono-tech text-xs text-slate-600">${escapeHtml(formatUidDisplay(c.uid))}</td>
+            <td class="py-3 px-3">${roleBadge}</td>
+            <td class="py-3 px-3">${statusBadge}</td>
+            <td class="py-3 pl-3 text-right">${delBtn}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderHistory() {
+      const tbody  = document.getElementById('historyTableBody');
+      if (!tbody) return;
+
+      const q      = (document.getElementById('historySearch')?.value || '').trim().toLowerCase();
+      const filter = document.getElementById('historyFilter')?.value || 'ALL';
+
+      const rows = historyList.filter((ev) => {
+        if (filter !== 'ALL' && ev.action !== filter) return false;
+        if (!q) return true;
+        return (
+          String(ev.nama || '').toLowerCase().includes(q) ||
+          String(ev.uid || '').toLowerCase().includes(q) ||
+          String(ev.note || '').toLowerCase().includes(q) ||
+          String(ev.action || '').toLowerCase().includes(q)
+        );
+      });
+
+      if (rows.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="6" class="py-10 text-center text-xs text-slate-500">
+              Belum ada catatan riwayat aktivitas yang sesuai filter.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      const actionMeta = {
+        TAP_IN:          { label: 'TAP-IN (KUNCI)',   cls: 'bg-red-100 text-red-700' },
+        TAP_OUT:         { label: 'TAP-OUT (BUKA)',   cls: 'bg-emerald-100 text-emerald-700' },
+        BYPASS:          { label: 'BYPASS SPV',       cls: 'bg-amber-100 text-amber-800' },
+        STARTER_BLOCKED: { label: 'STARTER DIBLOKIR', cls: 'bg-rose-600 text-white' },
+        CARD_ADDED:      { label: 'DAFTAR KARTU',     cls: 'bg-blue-100 text-blue-700' },
+        CARD_DELETED:    { label: 'HAPUS KARTU',      cls: 'bg-slate-200 text-slate-700' },
+        ACCESS_DENIED:   { label: 'KARTU ILEGAL',     cls: 'bg-rose-100 text-rose-800' }
+      };
+
+      tbody.innerHTML = rows.slice(0, 120).map((ev) => {
+        const meta = actionMeta[ev.action] || { label: ev.action, cls: 'bg-slate-100 text-slate-700' };
+        return `
+          <tr class="hover:bg-slate-50/70 transition">
+            <td class="py-3 px-5 font-mono-tech text-xs text-slate-600 whitespace-nowrap">${escapeHtml(ev.time || '-')}</td>
+            <td class="py-3 px-4 whitespace-nowrap">
+              <span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${meta.cls}">${escapeHtml(meta.label)}</span>
+            </td>
+            <td class="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">${escapeHtml(ev.nama || '-')}</td>
+            <td class="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">${escapeHtml(ev.role || '-')}</td>
+            <td class="py-3 px-4 font-mono-tech text-xs text-slate-600 whitespace-nowrap">${escapeHtml(ev.uid === '-' ? '-' : formatUidDisplay(ev.uid))}</td>
+            <td class="py-3 px-5 text-xs text-slate-600">${escapeHtml(ev.note || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // ================== MANAJEMEN KARTU (TAMBAH, SCAN, HAPUS) ==================
+    function openAddCardModal() {
+      document.getElementById('inputCardName').value = '';
+      document.getElementById('inputCardUid').value  = '';
+      document.getElementById('scanStatusHint').innerHTML =
+        'Ketik UID secara manual (8/14 digit hex) atau klik <strong>Scan via ESP32</strong> lalu tempelkan kartu ke alat.';
+      document.getElementById('addCardModal').classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    function closeAddCardModal() {
+      document.getElementById('addCardModal').classList.add('hidden');
+      stopScanCountdown();
+      if (deviceState.scan_mode) {
+        deviceState.scan_mode = false;
+        if (appMode === 'LIVE') sendCommand({ action: 'scan_mode', enable: false });
+      }
+    }
+
+    function stopScanCountdown() {
+      if (scanCountdown) {
+        clearInterval(scanCountdown);
+        scanCountdown = null;
+      }
+      const btn = document.getElementById('btnScanEsp');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="radio" class="w-3.5 h-3.5"></i> Scan via ESP32`;
+        lucide.createIcons();
+      }
+    }
+
+    function triggerScanFromEsp() {
+      const hint = document.getElementById('scanStatusHint');
+      const btn  = document.getElementById('btnScanEsp');
+
+      if (appMode === 'SIM') {
+        // Generate UID simulasi baru yang belum terdaftar
+        const randHex = () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0').toUpperCase();
+        const simUid  = `${randHex()}${randHex()}${randHex()}${randHex()}`;
+        deviceState.scan_mode = true;
+        hint.innerHTML = `<span class="text-amber-700 font-semibold">Simulasi scan aktif... Menempelkan kartu virtual...</span>`;
+        setTimeout(() => {
+          deviceState.scan_mode = false;
+          handleIncomingScanUid({ uid: simUid, already_registered: false });
+        }, 900);
+        return;
+      }
+
+      if (!sendCommand({ action: 'scan_mode', enable: true })) return;
+
+      deviceState.scan_mode = true;
+      let sec = 30;
+      btn.disabled = true;
+      hint.innerHTML = `<span class="text-blue-700 font-bold">Mode Scan aktif di ESP32! Tempelkan kartu RFID ke alat dalam ${sec} detik...</span>`;
+
+      stopScanCountdown();
+      btn.disabled = true;
+      scanCountdown = setInterval(() => {
+        sec--;
+        if (sec <= 0) {
+          stopScanCountdown();
+          deviceState.scan_mode = false;
+          hint.innerHTML = `<span class="text-rose-600 font-semibold">Waktu scan habis. Klik Scan via ESP32 untuk mencoba lagi.</span>`;
+        } else {
+          hint.innerHTML = `<span class="text-blue-700 font-bold">Mode Scan aktif di ESP32! Tempelkan kartu RFID ke alat dalam ${sec} detik...</span>`;
+        }
+      }, 1000);
+    }
+
+    function handleIncomingScanUid(data) {
+      stopScanCountdown();
+      deviceState.scan_mode = false;
+      const uidInput = document.getElementById('inputCardUid');
+      const hint     = document.getElementById('scanStatusHint');
+
+      if (uidInput) uidInput.value = data.uid || '';
+      if (data.already_registered) {
+        hint.innerHTML = `<span class="text-rose-600 font-bold">Perhatian: UID ${formatUidDisplay(data.uid)} sudah terdaftar atas nama ${escapeHtml(data.nama)} (${escapeHtml(data.role)})!</span>`;
+        showToast(`Kartu sudah terdaftar (${data.nama}).`, 'warning');
+      } else {
+        hint.innerHTML = `<span class="text-emerald-700 font-bold">Berhasil membaca UID ${formatUidDisplay(data.uid)}! Silakan isi nama lalu simpan.</span>`;
+        showToast(`UID ${formatUidDisplay(data.uid)} berhasil dipindai!`, 'success');
+      }
+    }
+
+    function submitAddCard(event) {
+      event.preventDefault();
+      const nama = document.getElementById('inputCardName').value.trim();
+      const rawUid = document.getElementById('inputCardUid').value.trim();
+      const cleanUid = rawUid.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      const role = document.querySelector('input[name="cardRole"]:checked')?.value || 'MEKANIK';
+
+      if (cleanUid.length < 8 || cleanUid.length % 2 !== 0) {
+        showToast('Format UID tidak valid! Minimal 8 digit hex (contoh: A1B2C3D4).', 'error');
+        return;
+      }
+
+      if (cardsState.cards.some((c) => c.uid === cleanUid)) {
+        showToast('UID kartu tersebut sudah terdaftar!', 'error');
+        return;
+      }
+
+      if (appMode === 'SIM') {
+        if (cardsState.cards.length >= (cardsState.max_cards || 20)) {
+          showToast('Memori penuh! Maksimal 20 kartu.', 'error');
+          return;
+        }
+        cardsState.cards.push({
+          uid: cleanUid,
+          nama,
+          role,
+          active: false,
+          tap_in: ''
+        });
+        simAddEvent('CARD_ADDED', cleanUid, nama, role, `Kartu ${role} ditambahkan via Web`);
+        showLcdTemp('KARTU DIDAFTAR  ', nama, 2200);
+        renderSimQuickCards();
+        renderAll();
+        showToast(`Kartu ${role} (${nama}) berhasil ditambahkan!`, 'success');
+        closeAddCardModal();
+      } else {
+        if (sendCommand({ action: 'add_card', uid: cleanUid, nama, role })) {
+          showToast('Mengirim data kartu baru ke ESP32-S3...', 'info');
+          closeAddCardModal();
+        }
+      }
+    }
+
+    function requestDeleteCard(uid, nama, role) {
+      openConfirmModal(
+        'Hapus Kartu RFID?',
+        `Kartu ${role} atas nama "${nama}" (${formatUidDisplay(uid)}) akan dihapus secara permanen dari ESP32-S3.`,
+        () => {
+          if (appMode === 'SIM') {
+            const idx = cardsState.cards.findIndex((c) => c.uid === uid);
+            if (idx >= 0) {
+              if (cardsState.cards[idx].role === 'MEKANIK' && cardsState.cards[idx].active) {
+                showToast('Tidak dapat menghapus kartu mekanik yang sedang aktif LOTO!', 'error');
+                return;
+              }
+              cardsState.cards.splice(idx, 1);
+              simAddEvent('CARD_DELETED', uid, nama, role, 'Kartu dihapus via Website');
+              showLcdTemp('KARTU DIHAPUS   ', nama, 2200);
+              renderSimQuickCards();
+              renderAll();
+              showToast(`Kartu ${nama} berhasil dihapus.`, 'success');
+            }
+          } else {
+            if (sendCommand({ action: 'delete_card', uid })) {
+              showToast(`Mengirim permintaan hapus kartu ${nama} ke ESP32-S3...`, 'info');
+            }
+          }
+        }
+      );
+    }
+
+    // ================== EXPORT CSV & PENGATURAN ==================
+    function exportHistoryCSV() {
+      if (historyList.length === 0) {
+        showToast('Tidak ada data riwayat untuk diekspor.', 'warning');
+        return;
+      }
+      const headers = ['Waktu', 'Aktivitas', 'Nama Personel', 'Tipe', 'UID', 'Keterangan'];
+      const esc = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+      const csvRows = [
+        headers.join(','),
+        ...historyList.map((e) => [
+          esc(e.time), esc(e.action), esc(e.nama), esc(e.role), esc(formatUidDisplay(e.uid)), esc(e.note)
+        ].join(','))
+      ];
+
+      const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = `Riwayat_ELOTO_KOMATSU_PC200_${config.unitId}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('File CSV riwayat berhasil diunduh.', 'success');
+    }
+
+    function confirmClearHistory() {
+      openConfirmModal(
+        'Bersihkan Riwayat di Browser?',
+        'Riwayat lokal di browser ini akan dikosongkan. Riwayat yang tersimpan di ESP32 akan muncul kembali saat sinkronisasi.',
+        () => {
+          historyList = [];
+          saveHistoryToStorage();
+          renderHistory();
+          showToast('Riwayat lokal berhasil dibersihkan.', 'info');
+        }
+      );
+    }
+
+    function openSettingsModal() {
+      document.getElementById('cfgBroker').value = config.broker;
+      document.getElementById('cfgPrefix').value = config.prefix;
+      document.getElementById('cfgUnitId').value = config.unitId;
+      document.getElementById('settingsModal').classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    function closeSettingsModal() {
+      document.getElementById('settingsModal').classList.add('hidden');
+    }
+
+    function saveSettings(event) {
+      event.preventDefault();
+      config.broker = document.getElementById('cfgBroker').value.trim();
+      config.prefix = document.getElementById('cfgPrefix').value.trim();
+      config.unitId = document.getElementById('cfgUnitId').value.trim();
+
+      try {
+        localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify(config));
+      } catch (e) {}
+
+      document.getElementById('navUnitBadge').textContent = config.unitId;
+      closeSettingsModal();
+      showToast('Konfigurasi MQTT disimpan.', 'success');
+      if (appMode === 'LIVE') connectMQTT();
+    }
+
+    // ================== MODAL KONFIRMASI & TOAST ==================
+    function openConfirmModal(title, message, onConfirm) {
+      document.getElementById('confirmTitle').textContent   = title;
+      document.getElementById('confirmMessage').textContent = message;
+      confirmCallback = onConfirm;
+      const okBtn = document.getElementById('confirmOkBtn');
+      okBtn.onclick = () => {
+        const cb = confirmCallback;
+        closeConfirmModal();
+        if (cb) cb();
+      };
+      document.getElementById('confirmModal').classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    function closeConfirmModal() {
+      document.getElementById('confirmModal').classList.add('hidden');
+      confirmCallback = null;
+    }
+
+    function showToast(message, type = 'info', duration = 3500) {
+      const container = document.getElementById('toastContainer');
+      const styles = {
+        success: 'bg-emerald-600 text-white',
+        error:   'bg-rose-600 text-white',
+        warning: 'bg-[#F5B800] text-[#0F172A]',
+        info:    'bg-[#0F172A] text-white border border-slate-700'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-xs font-bold flex items-center justify-between gap-2 transition-all duration-300 ${styles[type] || styles.info}`;
+      el.innerHTML = `<span>${escapeHtml(message)}</span>`;
+      container.appendChild(el);
+
+      setTimeout(() => {
+        el.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(() => el.remove(), 300);
+      }, duration);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+  </script>
+</body>
+</html>
